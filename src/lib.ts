@@ -71,6 +71,7 @@ export class Prover {
   static async notarize(options: {
     url: string;
     notaryUrl: string;
+    apiKey: string;
     websocketProxyUrl: string;
     method?: Method;
     headers?: {
@@ -105,9 +106,10 @@ export class Prover {
       commit: _commit,
       serverIdentity = false,
       clientAuth,
+      apiKey
     } = options;
     const hostname = new URL(url).hostname;
-    const notary = NotaryServer.from(notaryUrl);
+    const notary = NotaryServer.from(notaryUrl, apiKey);
     const prover = new WasmProver({
       server_name: hostname,
       max_sent_data: maxSentData,
@@ -309,6 +311,7 @@ export class Verifier {
 export class Presentation {
   #presentation: WasmPresentation;
   #notaryUrl?: string;
+  #apiKey?: string;
   #websocketProxyUrl?: string;
 
   constructor(
@@ -317,6 +320,7 @@ export class Presentation {
         attestationHex: string;
         secretsHex: string;
         notaryUrl?: string;
+        apiKey?: string;
         websocketProxyUrl?: string;
         reveal?: Reveal;
       }
@@ -341,6 +345,8 @@ export class Presentation {
       );
       this.#websocketProxyUrl = params.websocketProxyUrl;
       this.#notaryUrl = params.notaryUrl;
+
+      this.#apiKey = params.apiKey
     }
   }
 
@@ -361,8 +367,8 @@ export class Presentation {
       version: '0.1.0-alpha.12',
       data: await this.serialize(),
       meta: {
-        notaryUrl: this.#notaryUrl
-          ? NotaryServer.from(this.#notaryUrl).normalizeUrl()
+        notaryUrl: this.#notaryUrl && this.#apiKey
+          ? NotaryServer.from(this.#notaryUrl, this.#apiKey).normalizeUrl()
           : '',
         websocketProxyUrl: this.#websocketProxyUrl,
       },
@@ -431,13 +437,15 @@ export class Secrets {
 
 export class NotaryServer {
   #url: string;
+  #apiKey: string;
 
-  static from(url: string) {
-    return new NotaryServer(url);
+  static from(url: string, apiKey: string) {
+    return new NotaryServer(url, apiKey);
   }
 
-  constructor(url: string) {
+  constructor(url: string, apiKey: string) {
     this.#url = url;
+    this.#apiKey = apiKey
   }
 
   get url() {
@@ -484,10 +492,11 @@ export class NotaryServer {
     maxSentData?: number,
     maxRecvData?: number,
   ): Promise<string> {
-    const resp = await fetch(`${this.#url}/session`, {
+    const resp = await fetch(`${this.#url}/${+new Date}/session`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'Authorization': `Bearer ${this.#apiKey}`
       },
       body: JSON.stringify({
         clientType: 'Websocket',
@@ -495,15 +504,24 @@ export class NotaryServer {
         maxSentData,
       }),
     });
-    const { sessionId } = await resp.json();
+
+    const { sessionId, instanceId } = await resp.json();
+
     expect(
       typeof sessionId === 'string' && !!sessionId.length,
       'invalid session id',
     );
+
+
+    if (typeof instanceId === 'number') {
+      return `wss://${instanceId}.notary.bringid.org/notarize?sessionId=${sessionId}`;
+    }
     const url = new URL(this.#url);
-    const protocol = url.protocol === 'https:' ? 'wss' : 'ws';
     const pathname = url.pathname;
-    return `${protocol}://${url.host}${pathname === '/' ? '' : pathname}/notarize?sessionId=${sessionId!}`;
+
+    // Fallback to original behavior if instanceId is undefined
+    const protocol = url.protocol === 'https:' ? 'wss' : 'ws';
+    return `${protocol}://${url.host}${pathname === '/' ? '' : pathname}/notarize?sessionId=${sessionId}`;
   }
 }
 
